@@ -149,5 +149,4 @@ def create_app() -> FastAPI:
     app.include_router(audit_pages_router)
     return app
 
-
 app = create_app()

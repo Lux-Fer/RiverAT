@@ -1,5 +1,5 @@
 from permissions import SKILLS_DIR, WORKSPACE
-from tools.tools import tool
+
 
 SKILL_MARK = "[skill]"
 MAX_NOTES_CHARS = 3000
@@ -10,7 +10,7 @@ def parse_skill(text):
     if not lines or lines[0].strip() != "---":
         return {}, text.strip()
     meta = {}
-    for i, line in enumerate(line[1:], start=1):
+    for i, line in enumerate(lines[1:], start=1):
         if line.strip() == "---":
             return meta, "\n".join(lines[i + 1:]).strip()
         key, sep, value = line.partition(":")

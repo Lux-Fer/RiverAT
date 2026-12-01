@@ -1,15 +1,11 @@
-from openai import OpenAI
-from tools import tools
 import os, sys, json
+import skills
+from tools import tools
 from permissions import PermissionManager
 from tools.tools import execute
-from context import (truncate_tool_result, clear_old_tool_result, compact, save_session, load_session)
-import skills
+from context import truncate_tool_result, clear_old_tool_result, compact, save_session, load_session
 
-client = OpenAI(
-    api_key="sk-b97d83a1b16247278b967ddf3db4b154",
-    base_url="https://api.deepseek.com"
-)
+
 
 SOFT_LIMIT = 16000
 HARD_LIMIT = 24000
@@ -25,7 +21,27 @@ BASE_SYSTEM = (
     "必要时调用工具，完成后用简洁的语言汇报结果。"
 )
 
-usage = {"prompt_tokens": 0}
+class Session:
+
+    def __init__(self, name, ask=None, persist=True):
+        self.name = name
+        self.persist = persist
+        saved = load_session(name) if persist else None
+        self.messages = saved or [{"role": "system", "content": ""}]
+        self.messages[0] = {"role": "system", "content": build_system()}
+        self.perms = PermissionManager(ask=ask)
+        self.prompt_tokens = 0
+    
+    def save(self):
+        if self.persist:
+            save_session(self.name, self.messages)
+
+def make_client():
+    from openai import OpenAI
+    return OpenAI(
+        api_key=os.getenv("API_KEY"),
+        base_url=os.getenv("BASE_URL")
+    )
 
 def handle_call(call, perms):
     name = call.function.name
@@ -41,17 +57,19 @@ def handle_call(call, perms):
 def build_system():
     return BASE_SYSTEM + skills.project_notes() + skills.skills_section()
 
-def run(user_input, messages, perms):
+def run(session, user_input, client, model=MODEL, log=print):
+    messages = session.messages
     messages.append({"role": "user", "content": user_input})
 
     for _ in range(MAX_STEPS):
-        if usage["prompt_tokens"] > HARD_LIMIT:
-            messages[:] = compact(client, MODEL, messages)
-        elif usage["prompt_tokens"] > SOFT_LIMIT:
+        if session.prompt_tokens > HARD_LIMIT:
+            messages[:] = compact(client, model, messages)
+        elif session.prompt_tokens > SOFT_LIMIT:
             clear_old_tool_result(messages)
-        response = client.chat.completions.create(model=MODEL, messages=messages, tools=tools.get_schemas())
-        usage["prompt_tokens"] = response.usage.prompt_tokens if response.usage else 0
-        print(f"   [prompt_tokens={usage['prompt_tokens']}]")
+
+        response = client.chat.completions.create(model=model, messages=messages, tools=tools.get_schemas())
+        session.prompt_tokens = response.usage.prompt_tokens if response.usage else 0
+        
         msg = response.choices[0].message
         messages.append(msg.model_dump(exclude_none=True))
 
@@ -59,23 +77,21 @@ def run(user_input, messages, perms):
             return msg.content or ""
         
         for call in msg.tool_calls:
-            print(f"🔧 {call.function.name}({call.function.arguments[:80]})")
-            result = handle_call(call, perms)
+            log(f"🔧 {call.function.name}({call.function.arguments[:80]})")
+            result = handle_call(call, session.perms)
             messages.append({"role": "tool", "tool_call_id": call.id, "content": truncate_tool_result(result)})
     
-    print(f"\n[达到 {MAX_STEPS} 步上限，已停止]")
+    return "(达到最大步数，已停止)"
 
 def main():
-    messages = load_session("default") or [{"role": "system", "content": ""}]
-    messages[0] = {"role": "system", "content": build_system()}
-    
-    perms = PermissionManager()
+    client = make_client()
+    session = Session("default")
     while True:
         q = input("你> ").strip()
         if q in ("exit", "quit"):
             break
-        print("\n" + run(q, messages, perms) + "\n")
-        save_session("default", messages)
+        print("\n" + run(session, q, client) + "\n")
+        session.save()
 
 if __name__ == "__main__":
     main()

@@ -93,6 +93,46 @@ def load_skill(name):
     note = f"\n\n（技能目录 {rel}/ 下还有：{', '.join(extras)}）" if extras else ""
     return f"{SKILL_MARK} {name}\n{body}{note}"
 
+@tool(
+    name="schedule_task",
+    description=("创建一个定时任务，到时间后 Agent 会在无人值守的情况下执行 prompt，并把结果发给用户。"
+                 "spec 写法：every 30m / every 2h / daily 09:00。"
+                 "kind=heartbeat 表示例行检查，没有需要汇报的内容时不打扰用户。"
+                 "allow 是逗号分隔的预授权工具，只能从 fetch_url、write_file 中选，可以为空。"),
+    parameters={"type": "object", "properties": {
+        "spec": {"type": "string"}, "prompt": {"type": "string"},
+        "kind": {"type": "string", "enum": ["task", "heartbeat"]},
+        "allow": {"type": "string"}}, "required": ["spec", "prompt"]},
+)
+def schedule_task(spec, prompt, kind="task", allow=""):
+    if CURRENT["chat_id"] is None:
+        return "Error: 只能在消息渠道里创建定时任务"
+    allow_set = {a.strip() for a in allow.split(",") if a.strip()}
+    try:
+        t = get_scheduler().add(spec, prompt, CURRENT["chat_id"], allow_set, kind)
+    except ValueError as e:
+        return f"Error: {e}"
+    return f"已创建任务 {t['id']}，下次执行：{t['next_run']}"
+
+def format_tasks(tasks):
+    if not tasks:
+        return "当前没有定时任务。"
+    return "\n".join(f"{t['id']}  {t['spec']}  下次 {t['next_run']}  "
+                     f"{'[心跳] ' if t['kind'] == 'heartbeat' else ''}{t['prompt'][:40]}"
+                     + (f"  预授权：{','.join(t['allow'])}" if t["allow"] else "")
+                     for t in tasks)
+
+
+@tool("list_tasks", "列出当前聊天的所有定时任务。", {"type": "object", "properties": {}})
+def list_tasks():
+    return format_tasks([t for t in get_scheduler().tasks if t["chat_id"] == CURRENT["chat_id"]])
+
+
+@tool("cancel_task", "取消一个定时任务。", {"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]})
+def cancel_task(task_id):
+    ok = get_scheduler().remove(task_id, CURRENT["chat_id"])
+    return f"已取消 {task_id}" if ok else f"Error: 没有找到任务 {task_id}"
+
 def execute(name, args):
     if name not in TOOLS:
         return f"Error: 不存在工具 '{name}'，可用工具：{', '.join(TOOLS)}"
